@@ -1,0 +1,101 @@
+#!/bin/bash
+cd ${0%/*} || exit 1                        # Run from this directory
+
+echo "";
+echo "Starting system time:" $(date);
+echo "";
+
+
+## declare all parameters as arrays
+declare -a velIn=("0.5 0.0 0.0"  "1.5 0.2 0.0"  "2.5 0.8 0.0")
+declare -a cntrIn=("0.3"  "0.6"  "0.9")
+declare -a tempIn=("275"  "295"  "305")
+declare -a tempAmb=("268"  "288"  "308")
+declare -a tempBot=("265"  "290"  "310")
+declare -a fluxTop=("-20"  "20"  "100")
+
+
+## prepare base mesh
+NP=$(grep numberOfSubdomains system/decomposeParDict | tr -d '[:alpha:]' | sed 's/;//g');
+rm -rf constant/polyMesh processor* [1-9]* 0.* 0;
+rm -f log.*;
+cid=1;
+
+blockMesh;
+
+
+## loop through the above array
+## to simulate all parameters
+for vi in "${velIn[@]}"
+do
+  for ci in "${cntrIn[@]}"
+  do
+    for ti in "${tempIn[@]}"
+    do
+      for ta in "${tempAmb[@]}"
+      do
+        for tb in "${tempBot[@]}"
+        do
+          for ft in "${fluxTop[@]}"
+          do
+
+            ## prepare params
+            echo "U_in   $vi;"  > params;
+            echo "Y_in   $ci;"  >> params;
+            echo "T_in   $ti;"  >> params;
+            echo "T_amb  $ta;"  >> params;
+            echo "T_bot  $tb;"  >> params;
+            echo "H_flx  $ft;"  >> params;
+
+            echo "Params $cid: vi $vi ci $ci ti $ti ta $ta tb $tb ft $ft"
+            echo "Current system time:" $(date);
+
+
+            ## prepare case
+            echo "Preparing case $cid"
+
+            decomposePar > log.prepareCase 2>&1;
+
+            mpirun -np $NP topoSet -dict system/topoSetDict_inout -constant -parallel >> log.prepareCase 2>&1;
+            mpirun -np $NP createPatch -dict system/createPatchDict_inout -overwrite -parallel >> log.prepareCase 2>&1;
+            mpirun -np $NP createPatch -dict system/createPatchDict_rename -overwrite -parallel >> log.prepareCase 2>&1;
+            mpirun -np $NP topoSet -dict system/topoSetDict_win -constant -parallel >> log.prepareCase 2>&1;
+            mpirun -np $NP createPatch -dict system/createPatchDict_win -overwrite -parallel >> log.prepareCase 2>&1;
+
+            mpirun -np $NP potentialFoam -initialiseUBCs -parallel >> log.prepareCase 2>&1;
+            rm -f processor*/0/phi
+
+
+            ## run simulation
+            echo "Simulating case $cid"
+
+            for dd in processor*; do rm -rf $dd/0; cp -r 0_orig $dd/0; done;
+            mpirun -np $NP buoyantFoam -parallel > log.runSimulation 2>&1;
+
+
+            ## store data
+            echo "Storing case $cid"
+
+            mpirun -np $NP calcSDF -latestTime -parallel > log.storeData 2>&1;
+            mpirun -np $NP postProcess -latestTime -parallel >> log.storeData 2>&1;
+
+            mv postProcessing/ case_$cid;
+            mv log.* params case_$cid/.;
+            TS=$(foamListTimes -processor -latestTime);
+            mv case_$cid/cutPlanes/$TS case_$cid/cutPlanes_$TS;
+            rm -rf case_$cid/cutPlanes/ case_$cid/*/$TS;
+            mv processor* case_$cid/.;
+
+            cid=$((cid+1))
+            echo ""
+
+          done
+        done
+      done
+    done
+  done
+done
+
+echo "";
+echo "Ending system time:" $(date);
+echo "";
